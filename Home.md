@@ -28,4 +28,7 @@ and then create a new typescript based client app:
 
 and then rename the resulting directory to `ClientApp` just to make everything easy.
 
+## 3. Proxying and HTTP
+
+New we have a new CRA server that'll run on port 3000.  We want (a) to have it run w/ a dev SSL cert, and most importantly (b) proxy non-client routes to our backend.  To do this, we'll need to adjust a few ports and introduce back in a few *.js helper files we deleted previously.
 
