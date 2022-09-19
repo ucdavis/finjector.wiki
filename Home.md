@@ -55,6 +55,80 @@ Now, in your `package.json` file, add the following to the `scripts` section:
 
 We want it to appear we are always using our client address, `https://localhost:3000`.  Anything not intended for our client (hopefully just API routes and auth) will go through the proxy and be transparently delivered to our .net backend.
 
-So first, find your `*.csproj` file and ensure it has
+Find your `*.csproj` file and ensure it has
 
 `<SpaProxyServerUrl>https://localhost:3000</SpaProxyServerUrl>`
+
+The proxy should automatically find your backend port, so providing this front-end port should be the only thing you need to set manually.
+
+At this point, you can run the app and it'll launch open your .net process landing page, which should soon swap over to `https://localhost:3000/` once you front-end is ready (can take a little while if you've changed npm packages).
+
+## 5. Authorization
+
+Now we'd like to add simple auth w/ CAS using OIDC.  This will work mostly like before, with server-handled auth producing a client aspnet auth cookie.  But since the proxy is loaded up first, our client app will need to determine if auth is required, and if so it'll need to redirect to a specific "Auth Initiation" endpoint.  After the auth is complete and a cookie is set, we simply redirect back to the original destination and future API requests from the client will pass the auth cookie.
+
+### 5a: Setup OIDC provider
+
+We'll need to install the OIDC provider
+
+`dotnet add package Microsoft.AspNetCore.Authentication.OpenIdConnect`
+
+and then set OIDC up in the same way as other apps, by add `AddOpenIdConnect()` in the services and `app.UseAuthorization();` after `useRouting()`.  See `Program.cs` in this repo for an example.
+
+### 5b: Setup controller to handle auth
+
+We'll need to use httpcontext, so `AddHttpContextAccessor()` in your services.
+
+Create `AccountController.cs` and make one method to force anyone that visits it to login
+
+```
+public class AccountController : Controller
+{
+    private readonly IHttpContextAccessor httpContextAccessor;
+
+    public AccountController(IHttpContextAccessor _httpContextAccessor)
+    {
+        this.httpContextAccessor = _httpContextAccessor;
+    }
+
+    [Authorize] // trigger authentication
+    public IActionResult Login(string? returnUrl)
+    {
+        // attempt to add custom cookie
+        this.httpContextAccessor.HttpContext?.Response.Cookies.Append("ASPNET_AUTH_SESSION", "true", new CookieOptions { 
+            HttpOnly = false, // need client to read it
+            Secure = true,
+            SameSite = SameSiteMode.Lax,
+            Expires = DateTime.Now.AddYears(1) // same expiration as auth cookie
+        });
+
+        // redirect to return url if it exists, otherwise /
+        return Redirect(returnUrl ?? "/");
+    }
+}
+```
+
+The idea is we have a client-readable cookie to indicate if the user has signed in yet.  Another option would be to just try to call some user-info endpoint and if you get 403 then we can go login.  This way was simple.
+
+### 5c: Set React to handle auth
+
+To keep this super simple, we are just going to check for this auth cookie on app load.  If it's not there, redirect them to login.  If someone fakes the cookie they won't have the proper aspnet auth cookies and all API calls will fail, so no security issue there.  We could send additional info (like username) in this cookie, but probably better to just use a regular `fetch()` call and get that info later if needed.
+
+So for now, in App.tsx right inside the main App() function:
+
+```
+  const cookies = document.cookie;
+
+  if (cookies.split(';').some(c => c === 'ASPNET_AUTH_SESSION=true')) {
+    // we have a valid cookie, so we can render the app
+  } else {
+    // we don't have a valid cookie, so we need to redirect to the login page
+    window.location.href = '/account/login';
+  }
+```
+
+## 6. Celebrate 🎉 
+
+And that should do it!  CRA is free to do whatever it wants w/o the dotnet backend knowing -- no more custom `UseReactDevelopmentServer()` or script injection code or websocket constraints.  This should make updating any client code easier but mostly makes it more future-proof in case they deprecate the `SpaServices` stuff.
+
+Downside is that the proxy stuff is a little complex behind the scenes, and also once we build/deploy a prod environment the proxy is gone.  This hopefully should be a transparent difference, but it's still a difference.
